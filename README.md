@@ -102,6 +102,8 @@ Die Factory liest `.factory/setup.json` im Ziel-Repo:
 
 `/init` legt sie passend zum Stack an. Braucht dein Stack eine andere Laufzeit als Node oder Python, ergänzt `/init` eine `.factory/Dockerfile`, die auf dem Factory-Image aufbaut.
 
+Hat die App keine Web-Oberfläche (CLI, Desktop, Dienst), setzt `"preview": false` die Vorschau für dieses Repo ab. Stack-Packs gibt es für `nextjs`, `supabase`, `python` und `rust`.
+
 ## Claude-Abo: was ist erlaubt?
 
 Die Factory startet die **unveränderte, offizielle Claude Code CLI** auf deinem eigenen Server. Angemeldet wird mit deinem eigenen Abo über `claude setup-token`, den Weg, den Anthropic für Skripte und CI dokumentiert ([Authentication](https://code.claude.com/docs/en/authentication)). Das Repo speichert oder teilt keine fremden Logins.
