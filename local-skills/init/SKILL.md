@@ -64,9 +64,9 @@ After the documents are approved:
      "checks": { "lint": "npm run lint", "typecheck": "npx tsc --noEmit", "test": "npm test", "build": "npm run build" }
    }
    ```
-   `dev` and `preview` must listen on `$PORT` and on all interfaces (`0.0.0.0`). Remove the `_hinweis` key.
+   `dev` and `preview` must listen on `$PORT` and on all interfaces (`0.0.0.0`). Remove the `_hinweis` key. No web UI (CLI, desktop/SDL app, background service)? Set `"preview": false` so the factory starts no web preview.
 3. **Run every check once locally** and fix until all pass.
-4. **Runtime not covered by the factory?** The factory job image has Node and Python (uv). For anything else (PHP, Ruby, Go, Java …) create `.factory/Dockerfile`:
+4. **Runtime not covered by the factory?** The factory job image has Node and Python (uv). For anything else (Rust, PHP, Ruby, Go, Java …; for Rust see the `rust` stack pack) create `.factory/Dockerfile`:
    ```dockerfile
    FROM software-factory-job:latest
    USER root

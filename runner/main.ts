@@ -520,6 +520,25 @@ async function writeCaddy(cfg: Config, previews: Preview[]) {
 
 const previewDir = (cfg: Config, name: string) => join(cfg.dataDir, "previews", name);
 
+/** Vorschau pro Repo abschaltbar: `"preview": false` in `.factory/setup.json` (z. B. für Apps ohne Web-Oberfläche). */
+export function previewDisabledIn(setupJson: string): boolean {
+  try { return JSON.parse(setupJson)?.preview === false; } catch { return false; }
+}
+
+const previewOff = new Map<string, boolean>(); // pro Repo und Commit nur einmal nachsehen
+async function previewDisabled(repo: string, sha: string): Promise<boolean> {
+  const key = `${repo}@${sha}`;
+  if (!previewOff.has(key)) {
+    let off = false;
+    try {
+      const file = JSON.parse(await gh(["api", `repos/${repo}/contents/.factory/setup.json?ref=${sha}`]));
+      off = previewDisabledIn(Buffer.from(file.content, "base64").toString("utf8"));
+    } catch {}
+    previewOff.set(key, off);
+  }
+  return previewOff.get(key) ?? false;
+}
+
 /** Startet/aktualisiert Vorschauen für offene Factory-PRs und räumt alte weg. */
 async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
   if (!cfg.preview) return;
@@ -528,7 +547,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
   const wanted = new Map<number, { url: string; number: number; sha: string }>();
   for (const issue of issues.filter((i) => stageOf(i) === "review")) {
     const pr = JSON.parse(await gh(["pr", "list", "-R", repo, "--head", `factory/${issue.number}`, "--state", "open", "--json", "number,url,headRefOid"]))[0];
-    if (pr) wanted.set(issue.number, { url: pr.url, number: pr.number, sha: pr.headRefOid });
+    if (pr && !(await previewDisabled(repo, pr.headRefOid))) wanted.set(issue.number, { url: pr.url, number: pr.number, sha: pr.headRefOid });
   }
 
   let changed = !caddyFresh;
