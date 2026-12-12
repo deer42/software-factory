@@ -8,13 +8,13 @@ import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, lstat
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  buildPrompt, caddyConfig, humanCommentsSinceFactory, lastFactoryMarker, previewDisabledIn, readJobFile, redact,
+  agentAuthArgs, agentAuthProblem, agentName, buildPrompt, caddyConfig, humanCommentsSinceFactory, lastFactoryMarker, previewDisabledIn, readJobFile, redact,
   reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
 } from "./main.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "sf-test-"));
 const cfg = (extra: Partial<Config> = {}): Config => ({
-  repos: [], label: "factory", maxParallel: 1, model: "opus", workflow: "starter-kit", pollSeconds: 60,
+  repos: [], label: "factory", maxParallel: 1, agent: "claude", model: "opus", workflow: "starter-kit", pollSeconds: 60,
   jobTimeoutMinutes: 90, image: "x", dataDir: tmp(), containerMemory: "3g", maxReworks: 2, ...extra,
 });
 const c = (login: string, body: string) => ({ author: { login }, body, createdAt: "2026-11-11T10:00:00Z" });
@@ -235,4 +235,44 @@ test("Vorschau ist nur mit \"preview\": false abgeschaltet", () => {
   assert.equal(previewDisabledIn('{"preview": "npm start"}'), false);
   assert.equal(previewDisabledIn("{}"), false);
   assert.equal(previewDisabledIn("kein json"), false);
+});
+
+// ---------- Agent: Claude Code oder Codex ----------
+
+test("Claude: Login-Variable wird nur per Name übergeben", () => {
+  assert.deepEqual(agentAuthArgs(cfg(), { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-x" }), ["-e", "AGENT=claude", "-e", "CLAUDE_CODE_OAUTH_TOKEN"]);
+  assert.deepEqual(agentAuthArgs(cfg(), { ANTHROPIC_API_KEY: "sk-ant-api-x" }), ["-e", "AGENT=claude", "-e", "ANTHROPIC_API_KEY"]);
+  assert.equal(agentAuthProblem(cfg(), {})?.includes("CLAUDE_CODE_OAUTH_TOKEN"), true);
+  assert.equal(agentName(cfg()), "Claude Code");
+});
+
+test("Codex: API-Key per Name, sonst Login-Ordner als Mount", () => {
+  const home = tmp();
+  const c = cfg({ agent: "codex", codexHome: home, codexEffort: "high" });
+  const args = agentAuthArgs(c, { OPENAI_API_KEY: "sk-proj-abc" });
+  assert.deepEqual(args, ["-e", "AGENT=codex", "-e", "CODEX_EFFORT=high", "-e", "OPENAI_API_KEY"]);
+  assert.ok(!args.join(" ").includes("sk-proj"));
+  assert.deepEqual(agentAuthArgs(c, {}).slice(-2), ["-v", `${home}:/codex-auth`]);
+  assert.equal(agentName(c), "Codex");
+});
+
+test("Codex: ohne API-Key und ohne auth.json startet der Runner nicht", () => {
+  const home = tmp();
+  const c = cfg({ agent: "codex", codexHome: home });
+  assert.ok(agentAuthProblem(c, {})?.includes("auth.json"));
+  assert.equal(agentAuthProblem(c, { OPENAI_API_KEY: "sk-x" }), null);
+  writeFileSync(join(home, "auth.json"), "{}");
+  assert.equal(agentAuthProblem(c, {}), null);
+  // Claude-Tokens reichen für Codex nicht
+  assert.ok(agentAuthProblem(cfg({ agent: "codex", codexHome: tmp() }), { CLAUDE_CODE_OAUTH_TOKEN: "x" }));
+});
+
+test("Unbekannter Agent wird abgelehnt", () => {
+  assert.ok(agentAuthProblem(cfg({ agent: "gemini" as any }), { CLAUDE_CODE_OAUTH_TOKEN: "x" })?.includes("Unbekannter Agent"));
+});
+
+test("OpenAI-Keys werden vor dem Posten entfernt", () => {
+  const out = redact("key sk-proj-AbCdEfGhIjKlMnOpQrStUv123 und OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz");
+  assert.ok(!out.includes("AbCdEf"));
+  assert.ok(!out.includes("abcdefghij"));
 });
