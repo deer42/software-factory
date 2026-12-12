@@ -55,9 +55,18 @@ codex)
   touch /work/last-message.md
   STEPS=$(jq -s '[.[] | select(.type == "item.completed")] | length' /work/codex.jsonl 2>/dev/null || echo null)
   FAILED=$(jq -s '[.[] | select(.type == "turn.failed" or .type == "error")] | length > 0' /work/codex.jsonl 2>/dev/null || echo false)
+  USAGE=$(jq -cs '
+    [.[] | select(.type == "turn.completed") | .usage | objects
+      | select([.input_tokens, .cached_input_tokens, .output_tokens] | all(type == "number"))]
+    | if length == 0 then null else {
+        inputTokens: (map(.input_tokens) | add),
+        cachedInputTokens: (map(.cached_input_tokens) | add),
+        outputTokens: (map(.output_tokens) | add)
+      } end
+  ' /work/codex.jsonl 2>/dev/null || echo null)
   jq -cn --rawfile r /work/last-message.md --argjson code "$CODE" --argjson failed "${FAILED:-false}" \
-    --argjson ms "$(( (END - START) * 1000 ))" --argjson steps "${STEPS:-null}" \
-    '{type: "result", agent: "codex", result: $r, is_error: ($code != 0 or $failed), duration_ms: $ms, num_turns: $steps}' \
+    --argjson ms "$(( (END - START) * 1000 ))" --argjson steps "${STEPS:-null}" --argjson usage "${USAGE:-null}" \
+    '{type: "result", agent: "codex", result: $r, is_error: ($code != 0 or $failed), duration_ms: $ms, num_turns: $steps, usage: $usage}' \
     > /work/claude.jsonl
   exit $CODE
   ;;

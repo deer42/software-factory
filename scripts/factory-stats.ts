@@ -13,6 +13,7 @@ import { existsSync, readFileSync } from "node:fs";
 type Run = {
   t: string; repo: string; issue: number; phase: "check" | "build" | "accept"; mode?: string;
   status: string; seconds: number | null; turns: number | null; costUsd: number | null; model?: string;
+  usage?: { inputTokens: number; cachedInputTokens: number; outputTokens: number };
 };
 
 const file = process.env.FACTORY_METRICS ?? "/var/lib/software-factory/metrics.jsonl";
@@ -49,6 +50,14 @@ const taskSeconds = finished.map((rs) => sum(rs.map((r) => r.seconds ?? 0)));
 const firstAccept = [...tasks.values()].map((rs) => rs.find((r) => r.phase === "accept")).filter(Boolean) as Run[];
 const firstPass = firstAccept.filter((r) => r.status === "review").length;
 
+const successfulCodexRuns = runs.filter((r) => ["approved", "accepting", "review"].includes(r.status)).flatMap((r) => r.usage ? [r.usage] : []);
+const codexTokens = {
+  gemesseneErfolgreicheLaeufe: successfulCodexRuns.length,
+  inputProLauf: avg(successfulCodexRuns.map((usage) => usage.inputTokens)),
+  cachedInputProLauf: avg(successfulCodexRuns.map((usage) => usage.cachedInputTokens)),
+  outputProLauf: avg(successfulCodexRuns.map((usage) => usage.outputTokens)),
+};
+
 const summary = {
   laeufe: runs.length,
   aufgabenBisReview: finished.length,
@@ -59,6 +68,7 @@ const summary = {
   abnahme: { laeufe: accepts.length, bestanden: accepts.filter((r) => r.status === "review").length, zurueckgegeben: accepts.filter((r) => r.status === "working").length, nichtBestandenMensch: accepts.filter((r) => r.status === "unresolved").length, beimErstenMalBestanden: firstPass, mitAbnahme: firstAccept.length },
   fehlgeschlagen: runs.filter((r) => r.status === "failed").length,
   kostenGegenwertUsd: sum(runs.map((r) => r.costUsd ?? 0)),
+  codexTokens,
 };
 
 if (process.argv.includes("--json")) { console.log(JSON.stringify(summary, null, 2)); process.exit(0); }
@@ -80,4 +90,7 @@ console.log(`  beim ersten Mal bestanden  ${firstPass} von ${firstAccept.length}
 console.log(`  zurückgegeben              ${summary.abnahme.zurueckgegeben}`);
 console.log(`  nicht bestanden (du entsch.) ${summary.abnahme.nichtBestandenMensch}`);
 console.log(`\nFehlgeschlagen               ${summary.fehlgeschlagen}`);
-console.log(`Kosten-Gegenwert (API-Preis) ${usd(summary.kostenGegenwertUsd)}  · läuft über dein Abo, zählt gegen dessen Limits\n`);
+console.log(`Erfasste Kosten (API-Preis)  ${usd(summary.kostenGegenwertUsd)}`);
+if (codexTokens.gemesseneErfolgreicheLaeufe) {
+  console.log(`Codex-Tokens pro Erfolg     Ø ${Math.round(codexTokens.inputProLauf)} Input (davon ${Math.round(codexTokens.cachedInputProLauf)} Cache), ${Math.round(codexTokens.outputProLauf)} Output · ${codexTokens.gemesseneErfolgreicheLaeufe} Läufe`);
+}

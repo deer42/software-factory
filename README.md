@@ -131,7 +131,7 @@ Das startet `codex login --device-auth` im Job-Image und speichert den Login unt
 
 Danach `systemctl restart software-factory`. Playbook und Workflow-Skills sind dieselben: Das Playbook bekommt Codex als globale `AGENTS.md`, die Skills liegen unter `~/.agents/skills`. Lokal installiert `./scripts/install-local-skills.sh` die Skills `init`, `write-spec` und `to-factory` auch für Codex (Aufruf dort mit `$write-spec` usw.).
 
-Bei Codex erfasst `factory-stats` keine Kosten, und als „Schritte“ zählen die Codex-Einzelschritte (Befehle, Dateiänderungen, Nachrichten), nicht die Turns von Claude Code.
+Für erfolgreiche Codex-Läufe zeigt `factory-stats` den durchschnittlichen Tokenverbrauch (Input, davon Cache, und Output). Codex-Kosten werden nicht berechnet. Als „Schritte“ zählen die Codex-Einzelschritte (Befehle, Dateiänderungen, Nachrichten).
 
 ## Claude-Abo: was ist erlaubt?
 

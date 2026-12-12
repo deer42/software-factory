@@ -484,7 +484,8 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify({
     t: new Date().toISOString(), repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode,
     status: metricStatus, exitCode: c.exitCode, seconds: Number.isFinite(seconds) ? seconds : null,
-    turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: cfg.model, agent: cfg.agent,
+    turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: cfg.model, agent: result.agent ?? cfg.agent,
+    usage: result.usage ?? undefined,
   }) + "\n");
 
   if (ended) {
