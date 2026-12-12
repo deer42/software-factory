@@ -52,7 +52,7 @@ Eigener Docker-Container pro Issue
 ## Voraussetzungen
 
 - Ein Linux-Server mit Ubuntu 24.04, mindestens 2 vCPU und 8 GB RAM
-- Ein Claude-Abo (Pro, Max, Team oder Enterprise) **oder** ein Anthropic-API-Key
+- Ein Claude-Abo (Pro, Max, Team oder Enterprise) **oder** ein Anthropic-API-Key, alternativ für Codex ein ChatGPT-Abo oder ein OpenAI-API-Key (siehe [Codex statt Claude Code](#codex-statt-claude-code))
 - Ein GitHub-Account
 
 ## Schnellstart
@@ -103,6 +103,35 @@ Die Factory liest `.factory/setup.json` im Ziel-Repo:
 `/init` legt sie passend zum Stack an. Braucht dein Stack eine andere Laufzeit als Node oder Python, ergänzt `/init` eine `.factory/Dockerfile`, die auf dem Factory-Image aufbaut.
 
 Hat die App keine Web-Oberfläche (CLI, Desktop, Dienst), setzt `"preview": false` die Vorschau für dieses Repo ab. Stack-Packs gibt es für `nextjs`, `supabase`, `python` und `rust`.
+
+## Codex statt Claude Code
+
+Die Jobs können statt Claude Code auch die [OpenAI Codex CLI](https://github.com/openai/codex) nutzen. Beide sind im Job-Image installiert; welcher Agent läuft, steht in `/etc/software-factory/config.json`:
+
+```json
+{
+  "agent": "codex",
+  "model": "",
+  "codexEffort": "high"
+}
+```
+
+- `model`: leer lassen für das Codex-Standardmodell oder ein Codex-Modell eintragen. Claude-Namen wie `opus` werden bei Codex ignoriert.
+- `codexEffort` (optional): Reasoning-Effort, z. B. `medium` oder `high`.
+
+**Login, Variante A: ChatGPT-Abo.** Auf dem Server nach `./setup.sh`:
+
+```bash
+./scripts/codex-login.sh
+```
+
+Das startet `codex login --device-auth` im Job-Image und speichert den Login unter `/etc/software-factory/codex/auth.json` (vorher in den ChatGPT-Sicherheitseinstellungen die Geräte-Code-Anmeldung erlauben). Jeder Job bekommt eine Kopie und schreibt erneuerte Logins zurück. Kopier nicht die `auth.json` von deinem Rechner, sonst machen sich Server und Rechner gegenseitig den Login ungültig.
+
+**Login, Variante B: API-Key.** `OPENAI_API_KEY=...` in `/etc/software-factory/secrets.env` eintragen. Ist der Key gesetzt, hat er Vorrang vor dem ChatGPT-Login.
+
+Danach `systemctl restart software-factory`. Playbook und Workflow-Skills sind dieselben: Das Playbook bekommt Codex als globale `AGENTS.md`, die Skills liegen unter `~/.agents/skills`. Lokal installiert `./scripts/install-local-skills.sh` die Skills `init`, `write-spec` und `to-factory` auch für Codex (Aufruf dort mit `$write-spec` usw.).
+
+Bei Codex erfasst `factory-stats` keine Kosten, und als „Schritte“ zählen die Codex-Einzelschritte (Befehle, Dateiänderungen, Nachrichten), nicht die Turns von Claude Code.
 
 ## Claude-Abo: was ist erlaubt?
 

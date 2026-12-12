@@ -1,6 +1,6 @@
 // Software Factory – Runner
 // Läuft dauerhaft auf dem Server. Holt GitHub Issues mit dem Label "factory",
-// startet pro Issue einen Docker-Container mit Claude Code und hält Labels und Board aktuell.
+// startet pro Issue einen Docker-Container mit Claude Code oder Codex und hält Labels und Board aktuell.
 // Er schreibt selbst nie Code. Das macht der Agent im Container.
 
 import {
@@ -14,7 +14,14 @@ export type Config = {
   label: string;
   /** Wie viele Agent-Läufe gleichzeitig, über alle Phasen und Repos (Prüfung, Bau, Abnahme, Verbesserung) */
   maxParallel: number;
+  /** Coding-Agent im Container: "claude" (Claude Code, Standard) oder "codex" (OpenAI Codex CLI) */
+  agent: Agent;
+  /** Modell des Agenten. Bei Codex werden Claude-Namen wie "opus" ignoriert (Codex-Standardmodell). */
   model: string;
+  /** Nur Codex: Ordner mit auth.json des ChatGPT-Logins (siehe scripts/codex-login.sh) */
+  codexHome?: string;
+  /** Nur Codex: Reasoning-Effort (z. B. "medium", "high") */
+  codexEffort?: string;
   workflow: string;
   pollSeconds: number;
   jobTimeoutMinutes: number;
@@ -38,6 +45,7 @@ type Comment = { author: { login: string } | null; body: string; createdAt: stri
 type Issue = { number: number; title: string; body: string; url: string; labels: { name: string }[]; comments: Comment[] };
 type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; running: boolean; startedAt: string; finishedAt: string; exitCode: number };
 type Phase = "check" | "build" | "accept";
+export type Agent = "claude" | "codex";
 type Mode = "new" | "answer" | "change-request" | "retry" | "rework";
 
 const CONFIG_PATH = process.env.FACTORY_CONFIG ?? "/etc/software-factory/config.json";
@@ -73,7 +81,8 @@ function log(event: string, data: Record<string, unknown> = {}) {
 export function loadConfig(path = CONFIG_PATH): Config {
   const c = JSON.parse(readFileSync(path, "utf8"));
   return {
-    label: "factory", maxParallel: 2, model: "opus", workflow: "starter-kit", pollSeconds: 60,
+    label: "factory", maxParallel: 2, agent: "claude", model: "opus", workflow: "starter-kit", pollSeconds: 60,
+    codexHome: "/etc/software-factory/codex",
     jobTimeoutMinutes: 90, image: "software-factory-job:latest", dataDir: "/var/lib/software-factory",
     containerMemory: "3g", maxReworks: 2, ...c,
   };
@@ -137,8 +146,10 @@ const readJobJson = (path: string, maxBytes = 200_000): any => {
 export function redact(text: string): string {
   return text
     .replace(/sk-ant-[A-Za-z0-9_-]+/g, "[Zugangsdaten entfernt]")
+    .replace(/\bsk-(proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}/g, "[Zugangsdaten entfernt]")
+    .replace(/\b(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g, "[Zugangsdaten entfernt]")
     .replace(/\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "[Zugangsdaten entfernt]")
-    .replace(/(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|GH_TOKEN|GITHUB_TOKEN)=\S+/g, "$1=[entfernt]");
+    .replace(/(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|OPENAI_API_KEY|CODEX_API_KEY|GH_TOKEN|GITHUB_TOKEN)=\S+/g, "$1=[entfernt]");
 }
 
 // ---------- Dauerhafter Zustand pro Issue (nur für den Runner) ----------
@@ -279,6 +290,33 @@ async function syncBoard(cfg: Config, url: string, status: string, step?: string
 const containerName = (repo: string, n: number) => `sf-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}-${n}`;
 const jobDir = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "jobs", `${repo.replace("/", "__")}__${n}`);
 const scenarioDir = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "scenarios", `${repo.replace("/", "__")}__${n}`);
+export const agentName = (cfg: Pick<Config, "agent">) => cfg.agent === "codex" ? "Codex" : "Claude Code";
+
+/** Login des Agenten für `docker run`: Variablennamen (Werte kommen aus der Umgebung) bzw. der Ordner mit dem ChatGPT-Login. */
+export function agentAuthArgs(cfg: Config, env: Record<string, string | undefined> = process.env): string[] {
+  const args = ["-e", `AGENT=${cfg.agent}`];
+  if (cfg.agent === "codex") {
+    if (cfg.codexEffort) args.push("-e", `CODEX_EFFORT=${cfg.codexEffort}`);
+    if (env.OPENAI_API_KEY) return [...args, "-e", "OPENAI_API_KEY"];
+    const home = cfg.codexHome ?? "/etc/software-factory/codex";
+    // Der Container schreibt einen erneuerten Login zurück, deshalb gehört der Ordner dem Container-Nutzer
+    try { chownSync(home, CONTAINER_UID, CONTAINER_UID); chownSync(join(home, "auth.json"), CONTAINER_UID, CONTAINER_UID); } catch {}
+    return [...args, "-v", `${home}:/codex-auth`];
+  }
+  return [...args, "-e", env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY"];
+}
+
+/** Fehlender Login für den gewählten Agenten → Fehlermeldung, sonst null */
+export function agentAuthProblem(cfg: Config, env: Record<string, string | undefined> = process.env): string | null {
+  if (cfg.agent === "codex") {
+    if (env.OPENAI_API_KEY) return null;
+    const auth = join(cfg.codexHome ?? "/etc/software-factory/codex", "auth.json");
+    return existsSync(auth) ? null : `Weder OPENAI_API_KEY gesetzt noch ${auth} vorhanden (scripts/codex-login.sh ausführen)`;
+  }
+  if (cfg.agent !== "claude") return `Unbekannter Agent "${cfg.agent}" (erlaubt: claude, codex)`;
+  return env.CLAUDE_CODE_OAUTH_TOKEN || env.ANTHROPIC_API_KEY ? null : "Weder CLAUDE_CODE_OAUTH_TOKEN noch ANTHROPIC_API_KEY gesetzt";
+}
+
 const agentLimits = (cfg: Config) => ["--memory", cfg.containerMemory, "--memory-swap", cfg.containerMemory, "--pids-limit", "4096", "--shm-size", "1g"];
 
 async function listContainers(): Promise<Container[]> {
@@ -370,7 +408,6 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   await syncBoard(cfg, issue.url, status);
 
   const ghToken = (await gh(["auth", "token"])).trim();
-  const authVar = process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY";
   await docker(["rm", "-f", name]).catch(() => {});
   await docker([
     "run", "-d", "--name", name,
@@ -378,7 +415,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     ...agentLimits(cfg),
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=factory/${issue.number}`,
     "-e", `MODEL=${cfg.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
-    "-e", "GH_TOKEN", "-e", authVar, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
+    "-e", "GH_TOKEN", ...agentAuthArgs(cfg), // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
     "-v", `${dir}:/work`, ...scenarioMount,
     await imageFor(cfg, repo),
   ], { GH_TOKEN: ghToken });
@@ -420,7 +457,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   };
   let problem = reason ?? null;
   if (!problem && !(status.status && endStates[c.phase].includes(status.status))) problem = "Der Lauf hat kein Ergebnis gemeldet.";
-  if (!problem && (c.exitCode !== 0 || result.is_error)) problem = `Claude Code wurde mit einem Fehler beendet (Exit-Code ${c.exitCode}).`;
+  if (!problem && (c.exitCode !== 0 || result.is_error)) problem = `${agentName(cfg)} wurde mit einem Fehler beendet (Exit-Code ${c.exitCode}).`;
   if (!problem && c.phase === "build" && status.status === "accepting") problem = await checkBuild(c.repo, c.issue, dir, status.pr);
   const ended = !problem;
   const metricStatus = ended ? (status.status === "review" && status.unresolved ? "unresolved" : status.status) : "failed";
@@ -447,7 +484,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify({
     t: new Date().toISOString(), repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode,
     status: metricStatus, exitCode: c.exitCode, seconds: Number.isFinite(seconds) ? seconds : null,
-    turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: cfg.model,
+    turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: cfg.model, agent: cfg.agent,
   }) + "\n");
 
   if (ended) {
@@ -648,10 +685,9 @@ async function maybeImprove(cfg: Config, freeSlots: number) {
   if (!existsSync(metrics)) writeFileSync(metrics, "");
   chownSync(work, CONTAINER_UID, CONTAINER_UID);
   const ghToken = (await gh(["auth", "token"])).trim();
-  const authVar = process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY";
   await docker(["run", "-d", "--name", "sf-improve", "--label", "sf.improve=1",
     ...agentLimits(cfg),
-    "-e", `REPO=${cfg.factoryRepo}`, "-e", `MODEL=${cfg.model}`, "-e", "GH_TOKEN", "-e", authVar,
+    "-e", `REPO=${cfg.factoryRepo}`, "-e", `MODEL=${cfg.model}`, "-e", "GH_TOKEN", ...agentAuthArgs(cfg),
     "-v", `${work}:/work`, "-v", `${runs}:/data/runs:ro`, "-v", `${metrics}:/data/metrics.jsonl:ro`,
     "--entrypoint", "/factory/improve.sh", cfg.image], { GH_TOKEN: ghToken });
   log("improve:started", { repo: cfg.factoryRepo });
@@ -797,11 +833,12 @@ async function tick(cfg: Config) {
 async function main() {
   const once = process.argv.includes("--once");
   let cfg = loadConfig();
-  if (!process.env.CLAUDE_CODE_OAUTH_TOKEN && !process.env.ANTHROPIC_API_KEY) {
-    log("config:error", { error: "Weder CLAUDE_CODE_OAUTH_TOKEN noch ANTHROPIC_API_KEY gesetzt" });
+  const authProblem = agentAuthProblem(cfg);
+  if (authProblem) {
+    log("config:error", { agent: cfg.agent, error: authProblem });
     process.exit(1);
   }
-  if (process.env.CLAUDE_CODE_OAUTH_TOKEN && process.env.ANTHROPIC_API_KEY) {
+  if (cfg.agent === "claude" && process.env.CLAUDE_CODE_OAUTH_TOKEN && process.env.ANTHROPIC_API_KEY) {
     log("config:warning", { warning: "Beide Login-Arten gesetzt. Es wird nur CLAUDE_CODE_OAUTH_TOKEN an die Jobs gegeben." });
   }
   CONTAINER_UID = Number((await docker(["run", "--rm", "--entrypoint", "id", cfg.image, "-u"])).trim());
@@ -810,7 +847,7 @@ async function main() {
   log("runner:started", {
     login: FACTORY_LOGIN, allowedUsers: cfg.allowedUsers ?? [],
     preview: cfg.preview ? previewLink(cfg, 1).replace(/:4001$/, ":4001…") : "aus",
-    containerUid: CONTAINER_UID, repos: cfg.repos, maxParallel: cfg.maxParallel, model: cfg.model, workflow: cfg.workflow,
+    containerUid: CONTAINER_UID, repos: cfg.repos, maxParallel: cfg.maxParallel, agent: cfg.agent, model: cfg.model, workflow: cfg.workflow,
   });
   while (true) {
     try {
